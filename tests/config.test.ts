@@ -41,6 +41,12 @@ test("refuses to start if a limit is not a positive whole number the database ca
   }
 });
 
+test("keeps the fallback off unless it is turned on", () => {
+  assert.equal(load({}).useFallbacks, false);
+  assert.equal(load({ CLAUDE_FALLBACKS: "off" }).useFallbacks, false);
+  assert.equal(load({ CLAUDE_FALLBACKS: "default" }).useFallbacks, true);
+});
+
 test("refuses a fallback setting it does not recognise", () => {
   assert.throws(() => load({ CLAUDE_FALLBACKS: "flase" }), /CLAUDE_FALLBACKS/);
 });

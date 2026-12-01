@@ -13,7 +13,7 @@ const realFetch = globalThis.fetch;
 let db: PGlite;
 let projectKey: CryptoKey;
 let strangerKey: CryptoKey;
-let claudeCalls: Headers[];
+let claudeCalls: Array<{ headers: Headers; body: Record<string, unknown> }>;
 let app: { fetch(request: Request): Promise<Response> };
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -65,7 +65,10 @@ before(async () => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.host === "api.anthropic.com") {
-      claudeCalls.push(request.headers);
+      claudeCalls.push({
+        headers: request.headers,
+        body: await request.json() as Record<string, unknown>,
+      });
       return jsonResponse(claudeReply());
     }
     const rpc = url.pathname.match(/^\/rest\/v1\/rpc\/(\w+)$/);
@@ -91,10 +94,16 @@ test("a signed-in user gets a reply, and the usage is recorded as theirs", async
   const response = await call({ authorization: `Bearer ${await token({ sub: BOB })}` });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { text: "Hello!", stopReason: "end_turn" });
-  assert.equal(claudeCalls[0]!.get("authorization"), "Bearer anthropic-test-key");
+  assert.equal(claudeCalls[0]!.headers.get("authorization"), "Bearer anthropic-test-key");
 
   const { rows } = await db.query("select user_id, used_tokens from public.ai_requests");
   assert.deepEqual(rows, [{ user_id: BOB, used_tokens: 20 }]);
+});
+
+test("makes only one attempt with the default settings, so the reservation covers it", async () => {
+  await call({ authorization: `Bearer ${await token({ sub: ALICE })}` });
+  assert.equal(claudeCalls.length, 1);
+  assert.equal("fallbacks" in claudeCalls[0]!.body, false);
 });
 
 test("rejects callers without a valid, current sign-in from this project", async () => {

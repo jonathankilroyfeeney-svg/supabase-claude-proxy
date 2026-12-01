@@ -29,9 +29,9 @@ flowchart TB
 
 The proxy can't know a request's exact cost in advance, so it **reserves** a deliberately high estimate and corrects it afterwards:
 
-1. The estimate is the request size in bytes, plus 500 tokens for message formatting, plus the longest reply allowed.
+1. The estimate covers one attempt: the request size in bytes, plus 500 tokens for message formatting, plus the longest reply allowed.
 2. One database function checks both limits and saves the reservation. It takes a lock for that user, so simultaneous requests are checked one at a time.
-3. When Claude replies, the estimate is replaced with the real total. This includes prompt cache tokens and every attempt if a fallback model runs.
+3. When Claude replies, the estimate is replaced with the real total. This includes prompt cache tokens and, if you've turned on fallback, every attempt.
 
 | What happens | What counts towards the daily cap |
 | --- | --- |
@@ -94,7 +94,7 @@ Do this instead of step 1, then continue from step 2.
 | --- | --- | --- |
 | `ANTHROPIC_API_KEY` | none (required) | Your Anthropic API key |
 | `CLAUDE_MODEL` | `claude-opus-5-5` | The model to use |
-| `CLAUDE_FALLBACKS` | `default` | `default` lets Anthropic try another model if Claude's safety checks decline a request. It uses a beta feature that not every model supports. `off` turns it off. |
+| `CLAUDE_FALLBACKS` | `off` | `default` lets Anthropic try another model if Claude's safety checks decline a request. **This can take users over their daily cap** (see [Good to know](#good-to-know)). It uses a beta feature that not every model supports. |
 | `REQUESTS_PER_MINUTE` | `10` | Requests each user can make in any 60 seconds |
 | `TOKENS_PER_DAY` | `200000` | Tokens each user can use per day (UTC) |
 | `MAX_INPUT_BYTES` | `32000` | Largest request body, in bytes |
@@ -154,7 +154,8 @@ npm run typecheck
 
 ## Good to know
 
-- **The daily cap can be exceeded.** The estimate covers one attempt. If a fallback model runs, the two attempts together can use more than was reserved. The real total still counts, so later requests are refused once the user reaches the cap.
+- **The daily cap relies on an estimate.** The estimate is deliberately high, but it isn't a guarantee. If a request uses more and the real total is saved, the extra still counts, and later requests are refused once the user reaches the cap. If the total can't be read or saved, for example after a timeout, only the estimate counts.
+- **Turning on fallback weakens the daily cap.** It's off by default. When it's on, one request can make more than one attempt, but the estimate only covers one. Anthropic's `default` option has no maximum number of attempts in the documentation checked for this project, so the proxy can't reserve enough for all of them. Someone could trigger fallbacks on purpose to go over their cap. If a call times out after a fallback starts, any usage above the estimate is never counted.
 - **The cap counts tokens, not money.** Input, output and cached tokens have different prices, but each counts as one token. If you change the model, review the cap too.
 - **Extra accounts mean extra allowance.** Someone with several accounts gets a separate allowance for each. Deleting an account also deletes its usage records. If sign-up is open to everyone, consider email confirmation and a CAPTCHA.
 - **Sign-outs aren't instant.** A user's token can keep working until it expires, even after they sign out.

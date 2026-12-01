@@ -15,7 +15,7 @@ const FORMATTING_TOKENS = 500;
 const MAX_INTEGER = 2_147_483_647;
 
 /**
- * The most tokens a request is expected to use.
+ * The most tokens one attempt at a reply is expected to use.
  *
  * A token normally covers at least one byte of text, so the size of the request
  * in bytes is a deliberately high estimate of its input tokens. The unused part
@@ -42,7 +42,9 @@ export function loadConfig(getEnv: (name: string) => string | undefined): Config
   const apiKey = read("ANTHROPIC_API_KEY");
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY is not set");
 
-  const fallbacks = read("CLAUDE_FALLBACKS") ?? "default";
+  // Off unless it's turned on: a fallback can make more than one attempt, but
+  // only one is reserved for, so users could go over their daily cap.
+  const fallbacks = read("CLAUDE_FALLBACKS") ?? "off";
   if (fallbacks !== "default" && fallbacks !== "off") {
     throw new Error('CLAUDE_FALLBACKS must be "default" or "off"');
   }

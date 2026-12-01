@@ -72,8 +72,9 @@ export function createClaude(
           model: config.model,
           max_tokens: config.maxOutputTokens,
           messages,
-          // If Claude's safety checks decline a request, let Anthropic try
-          // another model. Both attempts count towards the user's daily cap.
+          // If this is turned on and Claude's safety checks decline a request,
+          // Anthropic can try another model. Only one attempt is reserved for,
+          // so this can take a user over their daily cap.
           ...(config.useFallbacks && {
             betas: ["server-side-fallback-2026-07-01"],
             fallbacks: "default" as const,
