@@ -80,7 +80,7 @@ export async function handleRequest(
     try {
       await limits.settle(id, caller.id, tokens);
     } catch {
-      log(`Could not save usage for reservation ${id}, so its estimate still counts`);
+      log(`Could not confirm usage was saved for reservation ${id}; its estimate may still count`);
     }
   };
 

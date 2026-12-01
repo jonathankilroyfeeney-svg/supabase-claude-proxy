@@ -44,6 +44,7 @@ async function ask(body: unknown, options: {
   config?: Partial<Config>;
   claude?: () => Response | Promise<Response>;
   database?: RpcClient;
+  databaseTimeoutMs?: number;
   user?: { id: string; isAnonymous: boolean } | null;
   method?: string;
 } = {}) {
@@ -69,7 +70,11 @@ async function ask(body: unknown, options: {
     options.user === undefined ? { id: ALICE, isAnonymous: false } : options.user,
     {
       config,
-      limits: createLimits(options.database ?? rpcClient(db), config),
+      limits: createLimits(
+        options.database ?? rpcClient(db),
+        config,
+        options.databaseTimeoutMs,
+      ),
       askClaude: createClaude(anthropic, config),
       log: (message) => logs.push(message),
     },
@@ -379,6 +384,29 @@ test("still returns the reply if the real token count cannot be saved", async ()
         : await real.rpc(name, args),
   };
   const { response, json } = await ask(HELLO, { database });
+  assert.equal(response.status, 200);
+  assert.equal(json.text, "Hello!");
+  assert.equal((await usage())[0]!.used_tokens, null);
+  assert.equal(logs.length, 1);
+});
+
+test("does not call Claude if checking the limits stalls", { timeout: 5000 }, async () => {
+  const database: RpcClient = { rpc: () => new Promise(() => {}) };
+  const { response } = await ask(HELLO, { database, databaseTimeoutMs: 50 });
+  assert.equal(response.status, 503);
+  assert.equal(sent.length, 0);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /timed out/);
+});
+
+test("still returns the reply if saving the token count stalls", { timeout: 5000 }, async () => {
+  const real = rpcClient(db);
+  const database: RpcClient = {
+    rpc: (name, args) =>
+      name === "settle_ai_request" ? new Promise(() => {}) : real.rpc(name, args),
+  };
+  // Long enough for the real limit check, which uses the same time limit.
+  const { response, json } = await ask(HELLO, { database, databaseTimeoutMs: 1000 });
   assert.equal(response.status, 200);
   assert.equal(json.text, "Hello!");
   assert.equal((await usage())[0]!.used_tokens, null);

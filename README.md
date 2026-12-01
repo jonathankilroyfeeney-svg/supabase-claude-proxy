@@ -39,6 +39,7 @@ The proxy can't know a request's exact cost in advance, so it **reserves** a del
 | Anthropic rejects the request (status 400, 401, 403, 404, 413 or 429) | Nothing |
 | There's a timeout, dropped connection or any other error | The estimate |
 | The real total is missing, or can't be saved | The estimate |
+| Saving the real total times out | The estimate, unless the save finishes later |
 
 Once a request is allowed, it counts towards the per-minute limit even if it then fails. Failed calls aren't retried automatically, because each retry could cost more than was reserved.
 
@@ -161,7 +162,7 @@ npm run typecheck
 - **Sign-outs aren't instant.** A user's token can keep working until it expires, even after they sign out.
 - **Old records aren't deleted automatically.** Only the current UTC day and the last minute affect the limits, so you can safely delete rows more than two days old. [Supabase Cron](https://supabase.com/docs/guides/cron) can do this on a schedule.
 - **Any website can call the function, but only with a valid user token.** The sign-in wrapper allows requests from any site by default. To allow only your own, set its `cors` option in `index.ts`. Your headers replace all the defaults, so start with `corsHeaders` from `@supabase/supabase-js/cors` and change only `Access-Control-Allow-Origin`.
-- **Replies aren't streamed.** Each one is sent when it's complete. A call to Claude times out after 2 minutes.
+- **Replies aren't streamed.** Each one is sent when it's complete. A call to Claude times out after 2 minutes, and each database call after 10 seconds. If checking the limits times out, Claude isn't called, but the request may still count towards both limits. If saving the real total times out, the user still gets the reply.
 
 ## License
 

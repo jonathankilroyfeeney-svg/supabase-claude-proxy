@@ -19,15 +19,46 @@ export type Limits = {
   settle(reservationId: string, userId: string, tokens: number): Promise<void>;
 };
 
-export function createLimits(database: RpcClient, config: Config): Limits {
+/**
+ * How long to wait for each database call. Supabase allows 150 seconds before a
+ * request has to respond: two of these plus a 2-minute Claude call is 140.
+ */
+const DATABASE_TIMEOUT_MS = 10_000;
+
+/**
+ * Stops waiting after the time limit, but doesn't cancel the database call. A
+ * slow save may still finish, which records the real total, not the estimate.
+ */
+async function withTimeout<T>(call: PromiseLike<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  try {
+    return await Promise.race([call, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function createLimits(
+  database: RpcClient,
+  config: Config,
+  timeoutMs = DATABASE_TIMEOUT_MS,
+): Limits {
   return {
     async reserve(userId, tokens) {
-      const { data, error } = await database.rpc("reserve_ai_request", {
+      const call = database.rpc("reserve_ai_request", {
         p_user_id: userId,
         p_tokens: tokens,
         p_requests_per_minute: config.requestsPerMinute,
         p_tokens_per_day: config.tokensPerDay,
       });
+      const { data, error } = await withTimeout(
+        call,
+        timeoutMs,
+        "Could not check limits (timed out)",
+      );
       // Network failures come back with an empty code. Don't use the message:
       // this gets logged, and the message could contain private details.
       if (error) {
@@ -49,11 +80,16 @@ export function createLimits(database: RpcClient, config: Config): Limits {
     },
 
     async settle(reservationId, userId, tokens) {
-      const { data, error } = await database.rpc("settle_ai_request", {
+      const call = database.rpc("settle_ai_request", {
         p_reservation_id: reservationId,
         p_user_id: userId,
         p_used_tokens: tokens,
       });
+      const { data, error } = await withTimeout(
+        call,
+        timeoutMs,
+        "Could not save usage (timed out)",
+      );
       if (error) throw new Error(`Could not save usage (${error.code})`);
       if (data !== true) throw new Error("Could not save usage (reservation not open)");
     },
