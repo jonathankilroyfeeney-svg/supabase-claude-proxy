@@ -1,0 +1,17 @@
+# Secrets: never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies and local Supabase state
+node_modules/
+supabase/.temp/
+supabase/.branches/
+
+# System files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
