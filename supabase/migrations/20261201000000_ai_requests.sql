@@ -17,8 +17,9 @@ create index ai_requests_user_id_created_at_idx
   on public.ai_requests (user_id, created_at desc);
 
 -- Access: users can read their own rows, and only the server can change them.
--- Supabase grants new tables and functions to its API roles by default, so
--- those grants are removed before adding back the ones that are needed.
+-- Some projects automatically grant access to new tables and functions, and
+-- others don't. So this removes any access public, anon and authenticated were
+-- given, then grants only what's needed. service_role keeps any it already has.
 alter table public.ai_requests enable row level security;
 
 revoke all on table public.ai_requests from public, anon, authenticated;

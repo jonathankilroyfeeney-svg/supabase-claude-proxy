@@ -61,12 +61,16 @@ export async function handleRequest(
   } catch (error) {
     log(error instanceof Error && error.message.startsWith("Could not check limits")
       ? error.message
-      : "Could not check limits (database unreachable)");
+      : "Could not check limits (unexpected error; check the Supabase URL and secret key)");
     return fail(503, "limits_unavailable", "Please try again shortly.");
   }
   if (!reservation.allowed) {
     const { reason, retryAfterSeconds } = reservation;
-    return fail(429, reason, DENIED_MESSAGES[reason], { "Retry-After": String(retryAfterSeconds) });
+    return fail(429, reason, DENIED_MESSAGES[reason], {
+      "Retry-After": String(retryAfterSeconds),
+      // Browsers hide this header from web apps on other sites unless it's listed.
+      "Access-Control-Expose-Headers": "Retry-After",
+    });
   }
 
   // If saving the real total fails, the estimate keeps counting. That's the

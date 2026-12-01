@@ -45,7 +45,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function parseMessages(body: Uint8Array): ChatMessage[] | null {
   let data: unknown;
   try {
-    data = JSON.parse(new TextDecoder().decode(body));
+    // Without `fatal`, each invalid byte becomes a 3-byte character, so Claude
+    // could be sent more text than was reserved for.
+    data = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
   } catch {
     return null;
   }

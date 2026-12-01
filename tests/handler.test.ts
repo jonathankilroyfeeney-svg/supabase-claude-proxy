@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
 import type { PGlite } from "@electric-sql/pglite";
@@ -60,7 +62,9 @@ async function ask(body: unknown, options: {
   const response = await handleRequest(
     new Request("http://localhost/claude-proxy", {
       method,
-      body: method === "GET" ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+      body: method === "GET" ? undefined : typeof body === "string" || body instanceof Uint8Array
+        ? body as BodyInit
+        : JSON.stringify(body),
     }),
     options.user === undefined ? { id: ALICE, isAnonymous: false } : options.user,
     {
@@ -187,6 +191,15 @@ test("accepts a request of exactly the maximum size, and refuses one byte more",
   assert.equal(sent.length, 1);
 });
 
+test("refuses invalid UTF-8, which would become longer than the size that was reserved", async () => {
+  const body = new TextEncoder().encode(JSON.stringify(HELLO));
+  body[body.indexOf("H".charCodeAt(0))] = 0xff; // the "H" in "Hi"
+  const { response } = await ask(body);
+  assert.equal(response.status, 400);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await usage(), []);
+});
+
 test("stops reading an oversized request instead of loading all of it", async () => {
   let chunksRead = 0;
   const endless = new ReadableStream<Uint8Array>({
@@ -217,6 +230,7 @@ test("refuses requests over the rate limit and says when to retry", async () => 
   const { response, json } = await ask(HELLO, { config: { requestsPerMinute: 1 } });
   assert.equal(response.status, 429);
   assert.equal(json.error.code, "rate_limit");
+  assert.equal(response.headers.get("access-control-expose-headers"), "Retry-After");
   const wait = Number(response.headers.get("retry-after"));
   assert.ok(wait >= 50 && wait <= 60, `Retry-After was ${wait}`);
   assert.equal(sent.length, 1);
@@ -232,13 +246,18 @@ test("refuses requests over the daily cap", async () => {
   assert.equal(sent.length, 1);
 });
 
-const BROKEN_DATABASES: Array<[string, RpcClient]> = [
+const BROKEN_DATABASES: Array<[string, RpcClient, RegExp?]> = [
   ["returns an error", {
     rpc: async () => ({ data: null, error: { message: "SECRET-DB-DETAIL", code: "XX000" } }),
   }],
+  // The real client reports network failures like this, instead of throwing.
   ["cannot be reached", {
+    rpc: async () => ({ data: null, error: { message: "SECRET-DB-DETAIL", code: "" } }),
+  }, /database unreachable/],
+  // The real client throws if, for example, there is no secret key.
+  ["client cannot be created", {
     rpc: async () => { throw new Error("SECRET-DB-DETAIL"); },
-  }],
+  }, /check the Supabase URL and secret key/],
   ["returns nothing", { rpc: async () => ({ data: null, error: null }) }],
   ["returns no rows", { rpc: async () => ({ data: [], error: null }) }],
   ["returns a row with no decision", {
@@ -248,13 +267,15 @@ const BROKEN_DATABASES: Array<[string, RpcClient]> = [
     }),
   }],
 ];
-for (const [name, database] of BROKEN_DATABASES) {
+for (const [name, database, expectedLog] of BROKEN_DATABASES) {
   test(`does not call Claude when the limits database ${name}`, async () => {
     const { response, text } = await ask(HELLO, { database });
     assert.equal(response.status, 503);
     assert.equal(sent.length, 0);
     assert.doesNotMatch(text, /SECRET/);
     assert.equal(logs.length, 1);
+    assert.doesNotMatch(logs[0]!, /SECRET/);
+    if (expectedLog) assert.match(logs[0]!, expectedLog);
   });
 }
 
@@ -338,8 +359,12 @@ for (const status of [408, 409, 500, 529]) {
 
 test("keeps the estimate, and does not retry, when the connection drops", async () => {
   const { response } = await ask(HELLO, {
-    claude: () => { throw new TypeError("connection dropped"); },
+    claude: () => {
+      throw new TypeError("SECRET-NETWORK-DETAIL", { cause: new Error("SECRET-CAUSE") });
+    },
   });
+  assert.equal(logs.length, 1);
+  assert.doesNotMatch(logs[0]!, /SECRET/);
   assert.equal(response.status, 502);
   assert.equal((await usage())[0]!.used_tokens, null);
   assert.equal(sent.length, 1);
@@ -359,6 +384,40 @@ test("still returns the reply if the real token count cannot be saved", async ()
   assert.equal((await usage())[0]!.used_tokens, null);
   assert.equal(logs.length, 1);
 });
+
+test("logs when the database says there was nothing to settle", async () => {
+  const real = rpcClient(db);
+  const database: RpcClient = {
+    rpc: async (name, args) =>
+      name === "settle_ai_request" ? { data: false, error: null } : await real.rpc(name, args),
+  };
+  const { response } = await ask(HELLO, { database });
+  assert.equal(response.status, 200);
+  assert.equal(logs.length, 1);
+});
+
+for (const stall of ["before replying", "partway through its reply"]) {
+  test(`gives up if Anthropic stalls ${stall}`, { timeout: 5000 }, async () => {
+    // A real server and connection: fake replies don't stop like real ones.
+    const server = createServer((_req, res) => {
+      if (stall === "before replying") return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write("{");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const anthropic = new Anthropic({ apiKey: "test-key", baseURL: `http://127.0.0.1:${port}` });
+    try {
+      await assert.rejects(
+        createClaude(anthropic, CONFIG, 200)([{ role: "user", content: "Hi" }]),
+        { name: "ClaudeError", unused: false },
+      );
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+}
 
 test("never logs the conversation, the API key or details from Anthropic", async () => {
   await ask(

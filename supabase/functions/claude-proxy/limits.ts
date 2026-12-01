@@ -28,7 +28,11 @@ export function createLimits(database: RpcClient, config: Config): Limits {
         p_requests_per_minute: config.requestsPerMinute,
         p_tokens_per_day: config.tokensPerDay,
       });
-      if (error) throw new Error(`Could not check limits (${error.code})`);
+      // Network failures come back with an empty code. Don't use the message:
+      // this gets logged, and the message could contain private details.
+      if (error) {
+        throw new Error(`Could not check limits (${error.code || "database unreachable"})`);
+      }
 
       const row = Array.isArray(data) ? data[0] : undefined;
       if (typeof row?.reservation_id === "string") {

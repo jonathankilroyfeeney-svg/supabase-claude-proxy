@@ -60,7 +60,11 @@ function countTokens(usage: Anthropic.Beta.BetaUsage): number | null {
   return total;
 }
 
-export function createClaude(client: Anthropic, config: Config): AskClaude {
+export function createClaude(
+  client: Anthropic,
+  config: Config,
+  timeoutMs = TIMEOUT_MS,
+): AskClaude {
   return async (messages) => {
     try {
       const response = await client.beta.messages.create(
@@ -75,8 +79,14 @@ export function createClaude(client: Anthropic, config: Config): AskClaude {
             fallbacks: "default" as const,
           }),
         },
-        // Each retry could use more tokens than were reserved, so don't retry.
-        { maxRetries: 0, timeout: TIMEOUT_MS },
+        {
+          // Each retry could use more tokens than were reserved, so don't retry.
+          maxRetries: 0,
+          // The SDK's own timeout stops once a reply starts arriving. The signal
+          // also covers a reply that stalls partway through.
+          timeout: timeoutMs,
+          signal: AbortSignal.timeout(timeoutMs),
+        },
       );
 
       // A refused reply can contain part of an answer, which shouldn't be shown.

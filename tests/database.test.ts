@@ -233,6 +233,25 @@ test("deleting a user deletes their usage records", async () => {
 
 // --- Who can see and change usage ---
 
+test("works in projects that don't grant access to new tables automatically", async () => {
+  const strict = await createDatabase({ defaultGrants: false });
+  try {
+    const { rows } = await as(strict, "service_role", null, () =>
+      strict.query<Reservation>("select * from public.reserve_ai_request($1, 10, 5, 100)", [ALICE]));
+    const settled = await as(strict, "service_role", null, () =>
+      strict.query("select public.settle_ai_request($1, $2, 7) as settled", [
+        rows[0]!.reservation_id, ALICE,
+      ]));
+    assert.deepEqual(settled.rows, [{ settled: true }]);
+
+    const own = await as(strict, "authenticated", ALICE, () =>
+      strict.query("select used_tokens from public.ai_requests"));
+    assert.deepEqual(own.rows, [{ used_tokens: 7 }]);
+  } finally {
+    await strict.close();
+  }
+});
+
 test("signed-in users see their own usage and nobody else's", async () => {
   await reserve(ALICE, 11);
   await reserve(BOB, 22);

@@ -9,22 +9,17 @@ export const BOB = "00000000-0000-4000-8000-00000000000b";
 /**
  * A fresh Postgres with the parts of a Supabase project the migrations rely on.
  *
- * The default privileges matter: Supabase grants new tables and functions in
- * `public` to its API roles. Without them, a migration that forgot to revoke
- * access would still pass these tests.
+ * Some projects automatically give Supabase's API roles access to anything new
+ * in `public`, and newer ones don't. With `defaultGrants` on, the tests catch a
+ * missing revoke. With it off, they catch a missing grant.
  */
-export async function createDatabase(): Promise<PGlite> {
+export async function createDatabase({ defaultGrants = true } = {}): Promise<PGlite> {
   const db = new PGlite();
   await db.exec(`
     create role anon nologin;
     create role authenticated nologin;
     create role service_role nologin bypassrls;
     grant usage on schema public to anon, authenticated, service_role;
-    alter default privileges in schema public
-      grant all on tables to anon, authenticated, service_role;
-    alter default privileges in schema public
-      grant execute on functions to anon, authenticated, service_role;
-
     create schema auth;
     grant usage on schema auth to anon, authenticated, service_role;
     create table auth.users (id uuid primary key);
@@ -33,6 +28,14 @@ export async function createDatabase(): Promise<PGlite> {
     $$;
     insert into auth.users (id) values ('${ALICE}'), ('${BOB}');
   `);
+  if (defaultGrants) {
+    await db.exec(`
+      alter default privileges in schema public
+        grant all on tables to anon, authenticated, service_role;
+      alter default privileges in schema public
+        grant execute on functions to anon, authenticated, service_role;
+    `);
+  }
   for (const file of readdirSync(MIGRATIONS).sort()) {
     await db.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
   }
