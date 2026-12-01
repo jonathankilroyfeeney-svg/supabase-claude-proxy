@@ -1,0 +1,6 @@
+project_id = "supabase-claude-proxy"
+
+[functions.claude-proxy]
+# Supabase checks the token before the function runs. The function also requires
+# a user token, because this first check would accept an API key on its own.
+verify_jwt = true

@@ -1,0 +1,153 @@
+# supabase-claude-proxy
+
+A small [Supabase Edge Function](https://supabase.com/docs/guides/functions) template that lets signed-in users of your app talk to Claude. It keeps your Anthropic API key on the server and limits how much each user can use.
+
+## Why
+
+If you put an Anthropic API key in an app, anyone can extract it and spend your money. Moving the key to a server fixes that, but one user could still run up a large bill. This template does both jobs: it hides the key and gives each user their own limits.
+
+## What it does
+
+- **Requires a signed-in user.** API keys on their own and anonymous accounts are rejected.
+- **Limits requests per minute** for each user.
+- **Limits tokens per day** for each user. The cap resets at midnight UTC.
+- **Keeps control on the server.** Clients can only send messages. They can't choose the model, the reply length or a system prompt.
+- **Fails safely.** If the limits can't be checked, Claude isn't called. If a request's real cost is unknown, its estimate still counts.
+- **Keeps conversations private.** Messages and replies aren't stored or logged by this code.
+
+## How it works
+
+```mermaid
+flowchart TB
+    App["Your app"] -->|"user token and messages"| Check["Check sign-in and request"]
+    Check --> Reserve["Check limits and reserve tokens"]
+    Reserve --> Claude["Call Claude"]
+    Claude --> Settle["Record the real token count"]
+    Reserve -.-> DB[("Postgres")]
+    Settle -.-> DB
+```
+
+The proxy can't know a request's exact cost in advance, so it **reserves** a deliberately high estimate and corrects it afterwards:
+
+1. The estimate is the request size in bytes, plus 500 tokens for message formatting, plus the longest reply allowed.
+2. One database function checks both limits and saves the reservation. It takes a lock for that user, so simultaneous requests are checked one at a time.
+3. When Claude replies, the estimate is replaced with the real total. This includes prompt cache tokens and every attempt if a fallback model runs.
+
+| What happens | What counts towards the daily cap |
+| --- | --- |
+| Claude replies or refuses | The real total |
+| Anthropic rejects the request (status 400, 401, 403, 404, 413 or 429) | Nothing |
+| There's a timeout, dropped connection or any other error | The estimate |
+| The real total is missing, or can't be saved | The estimate |
+
+Once a request is allowed, it counts towards the per-minute limit even if it then fails. Failed calls aren't retried automatically, because each retry could cost more than was reserved.
+
+Users can read their own rows in `ai_requests`, for example to show how much they've used. Row-level security hides everyone else's, and only the server can change the table or call the limit functions.
+
+## Setup
+
+You'll need a Supabase project, the [Supabase CLI](https://supabase.com/docs/guides/local-development/cli/getting-started) and an [Anthropic API key](https://platform.claude.com/).
+
+Your project must use Supabase's newer [API keys](https://supabase.com/docs/guides/api/api-keys) (`sb_publishable_...` and `sb_secret_...`) and [JWT signing keys](https://supabase.com/docs/guides/auth/signing-keys). The sign-in check rejects the older `anon` and `service_role` keys, and user tokens signed with the legacy JWT secret.
+
+1. Copy `.env.example` to `supabase/functions/.env` and add your Anthropic API key. Git ignores the copy.
+
+   ```sh
+   cp .env.example supabase/functions/.env
+   ```
+
+2. Connect your project and create the table and functions. `db push` changes your live database, so try it on a test project first.
+
+   ```sh
+   supabase link --project-ref <your-project-ref>
+   supabase db push
+   ```
+
+3. Save the settings as secrets and deploy the function.
+
+   ```sh
+   supabase secrets set --env-file supabase/functions/.env
+   supabase functions deploy claude-proxy
+   ```
+
+4. **Set a spending limit in the Claude Console.** The limits here are per user, so your total cost can still grow as more people sign up.
+
+To add this to an existing Supabase project, copy the `claude-proxy` folder and the migration into it, then add the `[functions.claude-proxy]` section to your `config.toml`.
+
+### Settings
+
+| Name | Default | What it does |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | none (required) | Your Anthropic API key |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | The model to use |
+| `CLAUDE_FALLBACKS` | `default` | `default` lets Anthropic try another model if Claude's safety checks decline a request. It uses a beta feature that not every model supports. `off` turns it off. |
+| `REQUESTS_PER_MINUTE` | `10` | Requests each user can make in any 60 seconds |
+| `TOKENS_PER_DAY` | `200000` | Tokens each user can use per day (UTC) |
+| `MAX_INPUT_BYTES` | `32000` | Largest request body, in bytes |
+| `MAX_OUTPUT_TOKENS` | `4096` | Most tokens for each attempt at a reply, including any used for thinking |
+
+If a setting is invalid, the function won't start. `TOKENS_PER_DAY` must be enough for at least one full-size request.
+
+## Usage
+
+[`examples/client.ts`](examples/client.ts) is a small example you can copy. It calls the function with `supabase-js`, which sends the user's token for you:
+
+```ts
+const { data, error } = await supabase.functions.invoke("claude-proxy", {
+  body: { messages: [{ role: "user", content: "Hello!" }] },
+});
+// data: { text: "Hi there!", stopReason: "end_turn" }
+```
+
+To continue a conversation, send the earlier messages too. A conversation must start and end with a `user` message, and only text is supported.
+
+Check `stopReason` before using the reply:
+
+- `refusal` means Claude declined, and `text` is empty.
+- `max_tokens` means the reply was cut short, or that thinking used all of the tokens and `text` is empty.
+
+Most errors look like `{ "error": { "code": "...", "message": "..." } }`. Sign-in errors (401) come from Supabase and can look different.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | The request isn't in the right format |
+| 401 | varies | The user isn't signed in, or their session has expired |
+| 403 | `account_required` | The user is signed in anonymously |
+| 405 | `method_not_allowed` | The request didn't use `POST` |
+| 413 | `too_large` | The request is over `MAX_INPUT_BYTES` |
+| 429 | `rate_limit` | Too many requests in the last minute |
+| 429 | `daily_cap` | There isn't enough daily allowance left for this request's estimate |
+| 502 | `claude_unavailable` | The call to Claude failed |
+| 503 | `limits_unavailable` | The limits couldn't be checked, so Claude wasn't called |
+
+Both 429 errors include a `Retry-After` header, in seconds. For `daily_cap`, it counts down to midnight UTC, but a shorter request might still fit today.
+
+## Tests
+
+You'll need Node.js 22.18 or later. You don't need a Supabase project, Docker, Deno or an API key, and the tests never call the real Claude API.
+
+```sh
+npm ci
+npm test
+npm run typecheck
+```
+
+- **Database tests** run the real migration in [PGlite](https://pglite.dev/), a small version of Postgres, with a copy of Supabase's default permissions.
+- **Function tests** use the real Anthropic SDK and the real SQL. Only the network is faked.
+- **Sign-in tests** run the real entry point and Supabase's own token check, using throwaway signing keys.
+
+**Not covered:** PGlite uses a single connection, so these tests can't prove that the per-user lock works when requests arrive at the same time. The tests also run in Node.js rather than Supabase's Edge Runtime. Check both on a test project before you go live.
+
+## Good to know
+
+- **The daily cap can be exceeded.** The estimate covers one attempt. If a fallback model runs, the two attempts together can use more than was reserved. The real total still counts, so later requests are refused once the user reaches the cap.
+- **The cap counts tokens, not money.** Input, output and cached tokens have different prices, but each counts as one token. If you change the model, review the cap too.
+- **Extra accounts mean extra allowance.** Someone with several accounts gets a separate allowance for each. Deleting an account also deletes its usage records. If sign-up is open to everyone, consider email confirmation and a CAPTCHA.
+- **Sign-outs aren't instant.** A user's token can keep working until it expires, even after they sign out.
+- **Old records aren't deleted automatically.** Only the current UTC day and the last minute affect the limits, so you can safely delete rows more than two days old. [Supabase Cron](https://supabase.com/docs/guides/cron) can do this on a schedule.
+- **Any website can call the function, but only with a valid user token.** The sign-in wrapper allows requests from any site by default. To allow only your own, set its `cors` option in `index.ts`.
+- **Replies aren't streamed.** Each one is sent when it's complete. A call to Claude times out after 2 minutes.
+
+## License
+
+[MIT](LICENSE)
