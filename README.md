@@ -50,15 +50,16 @@ You'll need a Supabase project, the [Supabase CLI](https://supabase.com/docs/gui
 
 Your project must use Supabase's newer [API keys](https://supabase.com/docs/guides/api/api-keys) (`sb_publishable_...` and `sb_secret_...`) and [JWT signing keys](https://supabase.com/docs/guides/auth/signing-keys). The sign-in check rejects the older `anon` and `service_role` keys, and user tokens signed with the legacy JWT secret.
 
-1. Copy `.env.example` to `supabase/functions/.env` and add your Anthropic API key. Git ignores the copy.
+1. Copy `.env.example` to `supabase/functions/.env` and add your Anthropic API key. This repo's `.gitignore` keeps the copy out of Git.
 
    ```sh
    cp .env.example supabase/functions/.env
    ```
 
-2. Connect your project and create the table and functions. `db push` changes your live database, so try it on a test project first.
+2. Sign in, connect your project, then create the table and functions. `db push` changes your live database, so try it on a test project first.
 
    ```sh
+   supabase login
    supabase link --project-ref <your-project-ref>
    supabase db push
    ```
@@ -72,7 +73,20 @@ Your project must use Supabase's newer [API keys](https://supabase.com/docs/guid
 
 4. **Set a spending limit in the Claude Console.** The limits here are per user, so your total cost can still grow as more people sign up.
 
-To add this to an existing Supabase project, copy the `claude-proxy` folder and the migration into it, then add the `[functions.claude-proxy]` section to your `config.toml`.
+### Adding it to an existing project
+
+Do this instead of step 1, then continue from step 2.
+
+1. **Before adding your API key**, make sure your project's `.gitignore` covers `supabase/functions/.env`. This command should print the path. If it prints nothing, add the path to your `.gitignore` first.
+
+   ```sh
+   git check-ignore supabase/functions/.env
+   ```
+
+2. Copy in the `supabase/functions/claude-proxy` folder, the migration and `.env.example`. If you already have an `.env.example`, keep it and add these settings to it.
+3. Before you apply the migration for the first time, rename it so its timestamp is newer than your latest migration. Otherwise, `db push` can refuse to run it.
+4. Add the `[functions.claude-proxy]` section to your `config.toml`.
+5. Create `supabase/functions/.env` from the example and add your key. If you already have that file, add these settings to it instead of replacing it.
 
 ### Settings
 
@@ -132,11 +146,11 @@ npm test
 npm run typecheck
 ```
 
-- **Database tests** run the real migration in [PGlite](https://pglite.dev/), a small version of Postgres, with a copy of Supabase's default permissions.
-- **Function tests** use the real Anthropic SDK and the real SQL. Only the network is faked.
-- **Sign-in tests** run the real entry point and Supabase's own token check, using throwaway signing keys.
+- **Database tests** run the real migration in [PGlite](https://pglite.dev/), a small version of Postgres. They cover projects that automatically grant access to new tables and functions, and projects that don't.
+- **Function tests** use the real Anthropic SDK. A small adapter stands in for the Supabase client and usually runs the real SQL, while some tests make it return errors on purpose. Claude's replies are fake, and the timeout tests use a real local server.
+- **Sign-in tests** run the real entry point, with Supabase's own token check and client. They use throwaway signing keys and a fake network, and the SQL runs in PGlite.
 
-**Not covered:** PGlite uses a single connection, so these tests can't prove that the per-user lock works when requests arrive at the same time. The tests also run in Node.js rather than Supabase's Edge Runtime. Check both on a test project before you go live.
+**Not covered:** PGlite uses a single connection, so these tests can't prove that the per-user lock works when requests arrive at the same time. The tests also run in Node.js rather than Supabase's Edge Runtime, and they don't go through Supabase's `verify_jwt` check. Before you go live, deploy to a test project and try simultaneous requests, as well as a request from a real signed-in user.
 
 ## Good to know
 
@@ -145,7 +159,7 @@ npm run typecheck
 - **Extra accounts mean extra allowance.** Someone with several accounts gets a separate allowance for each. Deleting an account also deletes its usage records. If sign-up is open to everyone, consider email confirmation and a CAPTCHA.
 - **Sign-outs aren't instant.** A user's token can keep working until it expires, even after they sign out.
 - **Old records aren't deleted automatically.** Only the current UTC day and the last minute affect the limits, so you can safely delete rows more than two days old. [Supabase Cron](https://supabase.com/docs/guides/cron) can do this on a schedule.
-- **Any website can call the function, but only with a valid user token.** The sign-in wrapper allows requests from any site by default. To allow only your own, set its `cors` option in `index.ts`.
+- **Any website can call the function, but only with a valid user token.** The sign-in wrapper allows requests from any site by default. To allow only your own, set its `cors` option in `index.ts`. Your headers replace all the defaults, so start with `corsHeaders` from `@supabase/supabase-js/cors` and change only `Access-Control-Allow-Origin`.
 - **Replies aren't streamed.** Each one is sent when it's complete. A call to Claude times out after 2 minutes.
 
 ## License
